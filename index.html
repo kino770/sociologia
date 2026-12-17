@@ -2458,50 +2458,78 @@ const TH={
  end:{bpm:76,key:58,tim:"box",co:0,st:"arp",prog:[[0,4,7],[-5,-1,2],[-3,0,4],[-7,-3,0],[0,4,7],[-5,-1,2],[-7,-3,0],[-5,-1,2]],mel:[[16,_,_,14,12,_,7,_],[11,_,_,_,14,_,12,11],[12,_,_,_,16,_,14,12],[14,_,_,12,9,_,_,_],[16,_,19,_,24,_,23,21],[19,_,_,_,14,_,_,_],[17,_,16,_,14,_,12,_],[14,_,_,_,_,_,_,_]]}
 };
 const ARP=[_,[0,0],[1,0],[2,0],[0,12],[2,0],[1,0],[2,0]];
-const AU={ctx:null,theme:null,next:0,step:0,lastCard:0};
+const AU={ctx:null,want:null,cur:null,buf:{},use:[],job:{},lastCard:0,nb:null};
 function auInit(){
   const C=window.AudioContext||window.webkitAudioContext;if(!C)return;
   if(!AU.ctx){
+    try{if(navigator.audioSession&&navigator.audioSession.type!=="playback")navigator.audioSession.type="playback"}catch(e){}
     try{AU.ctx=new C({latencyHint:"playback"})}catch(e){try{AU.ctx=new C()}catch(e2){return}}
     const c=AU.ctx;AU.bgmG=c.createGain();AU.seG=c.createGain();AU.bus=c.createGain();AU.out=c.createDynamicsCompressor();
-    AU.out.threshold.value=-18;AU.out.knee.value=12;AU.out.ratio.value=4;AU.out.attack.value=.005;AU.out.release.value=.25;
-    const dl=c.createDelay(1),fb=c.createGain(),wet=c.createGain(),lp=c.createBiquadFilter();
-    dl.delayTime.value=.3;fb.gain.value=.3;wet.gain.value=.25;lp.type="lowpass";lp.frequency.value=2200;
-    AU.bus.connect(AU.bgmG);AU.bus.connect(dl);dl.connect(lp);lp.connect(fb);fb.connect(dl);lp.connect(wet);wet.connect(AU.bgmG);
+    AU.out.threshold.value=-16;AU.out.knee.value=12;AU.out.ratio.value=3;AU.out.attack.value=.005;AU.out.release.value=.3;
+    const lp=c.createBiquadFilter(),wet=c.createGain(),mg=c.createChannelMerger(2);lp.type="lowpass";lp.frequency.value=2400;wet.gain.value=.24;
+    [[.29,0],[.43,1]].forEach(([dt,ch])=>{const dl=c.createDelay(1),fb=c.createGain();dl.delayTime.value=dt;fb.gain.value=.3;lp.connect(dl);dl.connect(fb);fb.connect(dl);dl.connect(mg,0,ch)});
+    AU.bus.connect(AU.bgmG);AU.bus.connect(lp);mg.connect(wet);wet.connect(AU.bgmG);
     AU.bgmG.connect(AU.out);AU.seG.connect(AU.out);AU.out.connect(c.destination);
-    applyVol();AU.theme=curTheme();AU.step=0;AU.next=c.currentTime+.1;setInterval(tick,50);
-    c.onstatechange=auStat;
+    applyVol();c.onstatechange=auStat;playTheme(curTheme());
   }
   const c=AU.ctx;
-  try{if(navigator.audioSession&&navigator.audioSession.type!=="playback")navigator.audioSession.type="playback"}catch(e){}
   if(c.state!=="running"){const p=c.resume();if(p&&p.then)p.then(auStat,()=>{})}
   if(!AU.unlocked){try{const b=c.createBuffer(1,1,22050),s=c.createBufferSource();s.buffer=b;s.connect(c.destination);s.start(0);AU.unlocked=true}catch(e){}}
   auStat();
 }
 function auStat(){const c=AU.ctx,on=!!(c&&c.state==="running");document.documentElement.classList.toggle("au-off",!on);const b=document.getElementById("bset");if(b)b.title=on?"音乐・音效":"轻触画面开启声音";const t=document.getElementById("austat");if(t)t.textContent=!c?"还没有启动：点一下画面任意位置。":on?(M.bgm>0?"正在播放":"BGM 音量是 0"):"浏览器暂停了声音（"+c.state+"）：再点一下画面。"}
 function applyVol(){if(!AU.ctx)return;AU.bgmG.gain.value=M.bgm*1.1;AU.seG.gain.value=M.se;auStat()}
+function applyVol(){if(!AU.ctx)return;AU.bgmG.gain.value=M.bgm*1.1;AU.seG.gain.value=M.se;auStat()}
+const WAV=new WeakMap();
+function wave(c,tim){let w=WAV.get(c);if(!w){w={};WAV.set(c,w)}
+  if(!w[tim]){const H=tim==="box"?{1:1,2:.16,4:.07}:{1:.65,2:.3,3:.028,5:.026,7:-.013,9:.008,11:-.0054,13:.0038},re=new Float32Array(16),im=new Float32Array(16);for(const k in H)im[k]=H[k];
+    try{w[tim]=c.createPeriodicWave(re,im,{disableNormalization:true})}catch(e){w[tim]=c.createPeriodicWave(re,im)}}
+  return w[tim]}
 function voice(t,m,dur,vel,tim,dest){
-  const c=AU.ctx,f=440*Math.pow(2,(m-69)/12),g=c.createGain();
-  g.gain.setValueAtTime(.0001,t);g.gain.linearRampToValueAtTime(vel,t+(tim==="box"?.004:.01));g.gain.exponentialRampToValueAtTime(.0001,t+dur);
-  if(tim==="piano"){const lp=c.createBiquadFilter();lp.type="lowpass";lp.frequency.setValueAtTime(3000,t);lp.frequency.exponentialRampToValueAtTime(700,t+dur);g.connect(lp);lp.connect(dest)}else g.connect(dest);
-  const parts=tim==="box"?[[1,1,"sine"],[2,.16,"sine"],[4,.07,"sine"]]:[[1,.8,"triangle"],[2,.3,"sine"],[3,.1,"sine"]];
-  for(const[r,a,ty] of parts){const o=c.createOscillator(),og=c.createGain();o.type=ty;o.frequency.value=f*r;og.gain.value=a;o.connect(og);og.connect(g);o.start(t);o.stop(t+dur+.05)}
+  const c=dest.context,o=c.createOscillator(),g=c.createGain();
+  o.setPeriodicWave(wave(c,tim));o.frequency.value=440*Math.pow(2,(m-69)/12);
+  g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(vel,t+(tim==="box"?.004:.01));g.gain.setTargetAtTime(0,t+.02,dur/5);
+  o.connect(g);let out=g;
+  if(tim==="piano"){out=c.createBiquadFilter();out.type="lowpass";out.frequency.setValueAtTime(3000,t);out.frequency.setTargetAtTime(700,t,dur/3);g.connect(out)}
+  out.connect(dest);o.start(t);o.stop(t+dur+.05);
+  if(c===AU.ctx)o.onended=()=>{try{o.disconnect();g.disconnect();if(out!==g)out.disconnect()}catch(e){}};
 }
-function stepNote(t){
-  const T=TH[AU.theme],spb=T.spb||8,n=T.prog.length,bar=Math.floor(AU.step/spb)%n,s=AU.step%spb,ch=T.prog[bar],k=T.key,co=T.co,d=60/T.bpm/2;
+function stepNote(T,step,t,B){
+  const spb=T.spb||8,n=T.prog.length,bar=Math.floor(step/spb)%n,s=step%spb,ch=T.prog[bar],k=T.key,co=T.co,d=60/T.bpm/2;
   const sw=T.st==="swing"&&s%2?d*.32:0;
-  const m=T.mel[bar][s];if(m!=null)voice(t+sw,k+m+(T.mo||0),T.tim==="box"?1.7:1.2,.15,T.tim,AU.bus);
-  if(T.st==="arp"){if(s===0)voice(t,k+co+ch[0]-12,2.4,.1,"piano",AU.bus);const a=ARP[s];if(a)voice(t,k+co+ch[a[0]]+a[1],1.1,.055,T.tim,AU.bus)}
-  else if(T.st==="waltz"){if(s===0)voice(t,k+co+ch[0]-12,1.4,.11,"piano",AU.bus);if(s===2||s===4){voice(t,k+co+ch[1],.5,.05,"box",AU.bus);voice(t,k+co+ch[2],.5,.05,"box",AU.bus)}}
-  else if(T.st==="swing"){if(s%2===0)voice(t,k+co+ch[[0,1,2,1][s/2]]-12,.45,.12,"piano",AU.bus);if(s===3||s===7){[1,2,3].forEach(i=>voice(t+sw,k+co+ch[i],.25,.04,"piano",AU.bus))}}
-  else{if(s%2===0)voice(t,k+co+ch[0]-12+(s%4===2?12:0),.3,.11,"piano",AU.bus);else voice(t,k+co+ch[[0,1,2,1][(s-1)/2]],.22,.05,"piano",AU.bus)}
+  const m=T.mel[bar][s];if(m!=null)voice(t+sw,k+m+(T.mo||0),T.tim==="box"?1.7:1.2,.15,T.tim,B);
+  if(T.st==="arp"){if(s===0)voice(t,k+co+ch[0]-12,2.4,.1,"piano",B);const a=ARP[s];if(a)voice(t,k+co+ch[a[0]]+a[1],1.1,.055,T.tim,B)}
+  else if(T.st==="waltz"){if(s===0)voice(t,k+co+ch[0]-12,1.4,.11,"piano",B);if(s===2||s===4){voice(t,k+co+ch[1],.5,.05,"box",B);voice(t,k+co+ch[2],.5,.05,"box",B)}}
+  else if(T.st==="swing"){if(s%2===0)voice(t,k+co+ch[[0,1,2,1][s/2]]-12,.45,.12,"piano",B);if(s===3||s===7){[1,2,3].forEach(i=>voice(t+sw,k+co+ch[i],.25,.04,"piano",B))}}
+  else{if(s%2===0)voice(t,k+co+ch[0]-12+(s%4===2?12:0),.3,.11,"piano",B);else voice(t,k+co+ch[[0,1,2,1][(s-1)/2]],.22,.05,"piano",B)}
 }
-function tick(){
-  const c=AU.ctx;if(!c||c.state!=="running")return;if(!AU.theme)AU.theme=curTheme();
-  if(AU.next<c.currentTime-.05)AU.next=c.currentTime+.05;
-  const T=TH[AU.theme],d=60/T.bpm/2,spb=T.spb||8;
-  while(AU.next<c.currentTime+.3){if(M.bgm>0)stepNote(AU.next);AU.next+=d;AU.step=(AU.step+1)%(spb*T.prog.length)}
+function renderTheme(n){
+  if(AU.buf[n])return Promise.resolve(AU.buf[n]);if(AU.job[n])return AU.job[n];
+  const OC=window.OfflineAudioContext||window.webkitOfflineAudioContext;if(!OC||!AU.ctx)return Promise.reject();
+  const T=TH[n],steps=(T.spb||8)*T.prog.length,d=60/T.bpm/2,sr=AU.ctx.sampleRate,len=Math.round(steps*d*sr);
+  const tail=Math.min(len,Math.round(3*sr)),oc=new OC(1,len+tail,sr),B=oc.createGain();B.connect(oc.destination);
+  for(let i=0;i<steps;i++)stepNote(T,i,i*d,B);
+  AU.job[n]=new Promise((res,rej)=>{let done=false;const fin=r=>{if(done)return;done=true;
+      const b=AU.ctx.createBuffer(1,len,sr),src=r.getChannelData(0),dst=b.getChannelData(0);dst.set(src.subarray(0,len));for(let i=0;i<tail;i++)dst[i]+=src[len+i];
+      AU.buf[n]=b;AU.use=AU.use.filter(x=>x!==n);AU.use.push(n);
+      while(AU.use.length>6){const x=AU.use.find(y=>!AU.cur||y!==AU.cur.n);AU.use=AU.use.filter(y=>y!==x);delete AU.buf[x]}
+      delete AU.job[n];res(b)};
+    oc.oncomplete=e=>fin(e.renderedBuffer);
+    try{const p=oc.startRendering();if(p&&p.then)p.then(fin,e=>{delete AU.job[n];rej(e)})}catch(e){delete AU.job[n];rej(e)}});
+  return AU.job[n];
 }
+function playTheme(n){
+  AU.want=n;if(!AU.ctx||(AU.cur&&AU.cur.n===n))return;
+  renderTheme(n).then(b=>{
+    if(AU.want!==n||(AU.cur&&AU.cur.n===n))return;
+    const c=AU.ctx,now=c.currentTime;
+    if(AU.cur){const o=AU.cur,g=o.g.gain;g.cancelScheduledValues(now);g.setValueAtTime(g.value,now);g.linearRampToValueAtTime(0,now+.6);try{o.s.stop(now+.65)}catch(e){}o.s.onended=()=>{try{o.s.disconnect();o.g.disconnect()}catch(e){}}}
+    const s=c.createBufferSource(),g=c.createGain();s.buffer=b;s.loop=true;g.gain.setValueAtTime(0,now);g.gain.linearRampToValueAtTime(1,now+.9);s.connect(g);g.connect(AU.bus);s.start(now+.05);AU.cur={n,s,g};setTimeout(prefetch,1500);
+  },()=>{});
+}
+function prefetch(){if(!AU.ctx||Object.keys(AU.job).length)return;const i=Math.max(0,ERA_ORDER.indexOf(G.era)),want=[ERAS[ERA_ORDER[i]].bgm,ERAS[ERA_ORDER[Math.min(i+1,ERA_ORDER.length-1)]].bgm,"night","battle"];
+  const n=want.find(x=>!AU.buf[x]);if(n)renderTheme(n).then(()=>setTimeout(prefetch,800),()=>{})}
+function restartBgm(){if(!AU.ctx)return;const o=AU.cur;AU.cur=null;if(o){try{o.s.stop();o.s.disconnect();o.g.disconnect()}catch(e){}}playTheme(curTheme())}
 function curTheme(){
   const s=G.scr;
   if(s==="title"||s==="final")return "title";
@@ -2512,13 +2540,9 @@ function curTheme(){
   const no=ERAS[G.era].no;if(G.bgk==="night"&&no>=4)return "night";
   return ERAS[G.era].bgm;
 }
-function setTheme(n){
-  if(!AU.ctx||AU.theme===n)return;const c=AU.ctx,now=c.currentTime,g=AU.bus.gain;
-  g.cancelScheduledValues(now);g.setValueAtTime(g.value,now);g.linearRampToValueAtTime(0,now+.3);g.linearRampToValueAtTime(1,now+.7);
-  AU.theme=n;AU.step=0;AU.next=now+.4;
-}
-function noise(t,dur){const c=AU.ctx,b=c.createBuffer(1,Math.floor(c.sampleRate*dur),c.sampleRate),d=b.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*(1-i/d.length);
-  const s=c.createBufferSource(),f=c.createBiquadFilter(),g=c.createGain();f.type="bandpass";f.frequency.setValueAtTime(700,t);f.frequency.exponentialRampToValueAtTime(4200,t+dur);g.gain.value=.16;s.buffer=b;s.connect(f);f.connect(g);g.connect(AU.seG);s.start(t)}
+function setTheme(n){playTheme(n)}
+function noise(t,dur){const c=AU.ctx;if(!AU.nb){const b=c.createBuffer(1,Math.floor(c.sampleRate*.4),c.sampleRate),d=b.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;AU.nb=b}
+  const s=c.createBufferSource(),f=c.createBiquadFilter(),g=c.createGain();f.type="bandpass";f.frequency.setValueAtTime(700,t);f.frequency.exponentialRampToValueAtTime(4200,t+dur);g.gain.setValueAtTime(.16,t);g.gain.linearRampToValueAtTime(0,t+dur);s.buffer=AU.nb;s.connect(f);f.connect(g);g.connect(AU.seG);s.start(t);s.stop(t+dur+.02);s.onended=()=>{try{s.disconnect();f.disconnect();g.disconnect()}catch(e){}}}
 function se(k){
   const c=AU.ctx;if(!c||c.state!=="running"||M.se<=0)return;const t=c.currentTime+.01,D=AU.seG;
   ({page:()=>voice(t,91,.07,.03,"box",D),sel:()=>{voice(t,84,.25,.12,"box",D);voice(t+.07,91,.35,.12,"box",D)},
@@ -2579,7 +2603,7 @@ function proceed(){
       case "branch":G.scr="branch";return;
       case "final":G.scr="final";ckpt();return;
       case "ms":{const o=G.mid.a===G.mate?G.mid.b:G.mid.a,who=L[1]==="mate"?G.mate:o;arr[G.ln]=["s",who,L[2],MIDL[who][L[3]]];continue}
-      case "battle":G.B={id:L[1],r:0,hp:3,ph:"intro",dmg:0,me:BATTLES[L[1]].mid?G.mate:G.route};G.scr="battle";meet(BATTLES[L[1]].rival);return;
+      case "battle":{const bt=BATTLES[L[1]];G.B={id:L[1],r:0,hp:3,ph:"intro",dmg:0,me:bt.mid?G.mate:G.route,ro:shuffle(bt.R.map((x,i)=>i)),ho:shuffle(bt.hand.slice())}};G.scr="battle";meet(BATTLES[L[1]].rival);return;
       case "end":finish();return;
       case "title":G.scr="title";return;
       case "s":G.spk=L[1];G.ex=L[2];meet(L[1]);return;
@@ -2623,7 +2647,7 @@ function adv(){
   else if(G.scr==="battle"){
     const B=G.B,bt=BATTLES[B.id];
     if(B.ph==="intro")B.ph="claim";
-    else if(B.ph==="hit"){B.r++;B.ph=B.r>=bt.R.length?"win":"claim";if(B.ph==="win")se("win")}
+    else if(B.ph==="hit"){B.r++;B.ph=B.r>=bt.R.length?"win":"claim";if(B.ph==="win")se("win");else B.ho=shuffle(bt.hand.slice())}
     else if(B.ph==="miss")B.ph=B.hp<=0?"lose":"claim";
     else return;se("page");
   }else if(G.scr==="end"){const n=endLines().length;if(G.E.i<n){G.E.i++;se("page")}else return}
@@ -2651,9 +2675,11 @@ function pickFinal(k){
   if((G.aff[k]||0)<4){G.route=k;startBad("bad_reject",{m:k});persist();render();return}
   G.route=k;G.scr="play";enter("f_"+k);proceed();se("sel");persist();render();
 }
+function rdOf(B){const bt=BATTLES[B.id],k=Math.min(B.r,bt.R.length-1);return bt.R[B.ro&&B.ro.length===bt.R.length?B.ro[k]:k]}
+function handOf(B){const h=BATTLES[B.id].hand;return B.ho&&B.ho.length===h.length?B.ho:h}
 function play(card){
   const B=G.B;if(G.scr!=="battle"||B.ph!=="claim"||blocked())return;
-  const rd=BATTLES[B.id].R[B.r];B.pick=card;
+  const rd=rdOf(B);B.pick=card;
   if(card===rd[1]){B.ph="hit";const fx=$("fx");fx.classList.remove("on");void fx.offsetWidth;fx.classList.add("on");se("ronpa")}
   else{B.ph="miss";B.hp--;B.dmg++;const r=$("spL");r.classList.remove("hit");void r.offsetWidth;r.classList.add("hit");se("hit")}
   persist();render();
@@ -2766,14 +2792,14 @@ function renderFinal(){
   ov.querySelector(".pn").onclick=ev=>{const b=ev.target.closest("[data-k]");if(b)pickFinal(b.dataset.k)};
 }
 function renderBattle(){
-  const B=G.B,bt=BATTLES[B.id],rv=bt.rival,me=B.me||G.route,rd=bt.R[Math.min(B.r,bt.R.length-1)];
+  const B=G.B,bt=BATTLES[B.id],rv=bt.rival,me=B.me||G.route,rd=rdOf(B);
   setBg("battle",bt.bg);setSp("sp",null);
   setSp("spL",me,B.ph==="miss"||B.ph==="lose"?"a":B.ph==="hit"||B.ph==="win"?"h":"n");
   setSp("spR",rv,B.ph==="hit"||B.ph==="win"?"s":B.ph==="miss"?"h":"a");
   const h=$("hud");h.hidden=false;h.innerHTML=`<span class="hh">${"♥".repeat(Math.max(B.hp,0))}${"♡".repeat(3-Math.max(B.hp,0))}</span>論点 ${Math.min(B.r+1,bt.R.length)}/${bt.R.length} vs ${esc(P[rv].n)}`;
   $("tb").hidden=false;
   if(B.ph==="intro"){tag(null);text(`理論バトル開始！对手是${P[rv].n}（${P[rv].tag}）。她会依次提出${bt.R.length}个论点，从手牌里选出能驳倒它的概念卡。错 3 次就输了——输了会迎来坏结局（可以从检查点重来）。`,"nar");return}
-  if(B.ph==="claim"){tag(rv,"主張");text(rd[0]);const hd=$("hand");hd.hidden=false;hd.innerHTML=bt.hand.map((id,i)=>`<button data-c="${id}">${esc(TERMS[id][0])}<small>${i+1}・${esc(nm(TERMS[id][1]))}</small></button>`).join("");return}
+  if(B.ph==="claim"){tag(rv,"主張");text(rd[0]);const hd=$("hand");hd.hidden=false;hd.innerHTML=handOf(B).map((id,i)=>`<button data-c="${id}">${esc(TERMS[id][0])}<small>${i+1}・${esc(nm(TERMS[id][1]))}</small></button>`).join("");return}
   if(B.ph==="hit"){tag("__p","反論");text(rd[2],"",`<span class="use">▶ 使用卡：<button class="t" data-t="${rd[1]}">${esc(TERMS[rd[1]][0])}</button>（点开复习）</span>`);gain(rd[1]);return}
   if(B.ph==="miss"){tag(rv,"反撃");text(`「${TERMS[B.pick][0]}」？${rd[3]}`,"",`<span class="use">提示：她的论点关键是什么？想想哪个概念能直接回应它。</span>`);return}
   const ov=$("ov");ov.hidden=false;
@@ -2854,7 +2880,7 @@ function renderSub(){
     <button class="bt o s" id="tse">试听效果音</button><button class="bt o s" id="tbg">重新开启 BGM</button><button class="bt" data-x>完成</button></div>`;
     $("vb").oninput=e=>{M.bgm=e.target.value/100;$("ob").textContent=e.target.value;auInit();applyVol();saveM()};
     $("vs").oninput=e=>{M.se=e.target.value/100;$("os").textContent=e.target.value;auInit();applyVol();saveM()};
-    $("tse").onclick=()=>{auInit();se("ok")};$("tbg").onclick=()=>{auInit();if(M.bgm<=0){M.bgm=.6;$("vb").value=60;$("ob").textContent=60;applyVol();saveM()}AU.next=AU.ctx?AU.ctx.currentTime+.1:0;se("ok")};auStat();return}
+    $("tse").onclick=()=>{auInit();se("ok")};$("tbg").onclick=()=>{auInit();if(M.bgm<=0){M.bgm=.6;$("vb").value=60;$("ob").textContent=60;applyVol();saveM()}restartBgm();se("ok")};auStat();return}
   if(k==="book"){el.innerHTML=`<div class="pn book"><div class="bh"><h2>手帳</h2><button class="bt o s" data-x>关闭</button></div><div class="tabs">${TABS.map(([id,n])=>`<button data-tab="${id}" class="${ui.tab===id?"on":""}">${n}</button>`).join("")}</div><div class="bb" id="bb">${bookBody()}</div></div>`;
     if(ui.tab==="rel")drawMap($("bmap"))}
 }
@@ -2943,7 +2969,7 @@ document.addEventListener("keydown",e=>{
   if(e.key===" "||e.key==="Enter"){if(e.target.closest?.("button"))return;if(["play","battle","end","eracard"].includes(G.scr)){e.preventDefault();adv()}}
   else if(/^[1-9]$/.test(e.key)){const n=+e.key-1;
     if(G.scr==="play")choose(n);
-    else if(G.scr==="battle"&&G.B.ph==="claim"){const id=BATTLES[G.B.id].hand[n];if(id)play(id)}
+    else if(G.scr==="battle"&&G.B.ph==="claim"){const id=handOf(G.B)[n];if(id)play(id)}
     else if(G.scr==="branch"){const id=ERAS[G.era].br[n];if(id)pickBranch(id)}
     else if(G.scr==="review"&&G.R&&G.R.pick==null&&G.R.qs[G.R.i].opts[n]){answerReview(G.R,n);persist();render()}}
 },true);
@@ -2952,7 +2978,7 @@ function start(d){
   if(d&&d.G){G=Object.assign(defG(),d.G);if(!arrOf(G)){G.sc="pro";G.ln=0}ui.chap=G.sc;settle()}else G=defG();
   render();
 }
-window.__sg={get G(){return G},get M(){return M}};
+window.__sg={get G(){return G},get M(){return M},AU,TH,renderTheme,playTheme};
 const hot=window.claude?.hot;
 hot?.snapshot?.(()=>({G,M}));
 hot?.ready?hot.ready(start):start(hot?.data??{});
